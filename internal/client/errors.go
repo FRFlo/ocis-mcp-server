@@ -88,6 +88,12 @@ func httpStatusMessage(code int) string {
 		return "resource not found"
 	case 409:
 		return "conflict — resource already exists or version mismatch"
+	case 412:
+		return "precondition failed — the resource changed or already exists"
+	case 423:
+		return "resource is locked"
+	case 425:
+		return "file is still being processed by oCIS — retry shortly"
 	case 500:
 		return "internal server error"
 	case 502:
