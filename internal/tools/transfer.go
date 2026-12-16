@@ -144,7 +144,8 @@ func handleReplaceFile(c *client.Client) mcp.ToolHandlerFor[ReplaceFileInput, Up
 			}
 		}
 		src, dst := davPath(input.SpaceID, input.SourcePath), davPath(input.SpaceID, input.DestPath)
-		if src == dst {
+		// Compared as oCIS resolves them: "a%2Ebin" and "./a.bin" are both "a.bin".
+		if canonicalPath(input.SourcePath) == canonicalPath(input.DestPath) {
 			return nil, UploadFileOutput{}, fmt.Errorf("source_path and dest_path are the same file")
 		}
 		info, err := statFile(ctx, c, src)
@@ -159,12 +160,26 @@ func handleReplaceFile(c *client.Client) mcp.ToolHandlerFor[ReplaceFileInput, Up
 			Success: true, Message: "file replaced", ByteLength: info.Size, ETag: written.ETag, FileID: written.FileID,
 		}
 		if input.DeleteSource {
-			if err := client.WebDAVDelete(ctx, c, src); err != nil {
-				out.Message = fmt.Sprintf("file replaced, but source_path could not be deleted: %v", err)
+			if err := deleteUnchanged(ctx, c, src, info.ETag); err != nil {
+				out.Message = fmt.Sprintf("file replaced, but source_path was not deleted: %v", err)
 			}
 		}
 		return nil, out, nil
 	}
+}
+
+// deleteUnchanged moves a file to the trashbin if it still has the given ETag. oCIS
+// has no conditional DELETE, so a change in the instant after the check is trashed
+// too, from where it can be restored.
+func deleteUnchanged(ctx context.Context, c *client.Client, davPath, etag string) error {
+	info, err := statFile(ctx, c, davPath)
+	if err != nil {
+		return err
+	}
+	if !client.SameETag(info.ETag, etag) {
+		return fmt.Errorf("it changed after it was copied")
+	}
+	return client.WebDAVDelete(ctx, c, davPath)
 }
 
 // createFile creates a file in one request, failing if it already exists.
@@ -278,6 +293,13 @@ func splitFilePath(p string) (dir, name string, err error) {
 		return "", "", fmt.Errorf("path must name a file")
 	}
 	return dir, name, client.ValidatePath(name)
+}
+
+func canonicalPath(p string) string {
+	if decoded, err := url.PathUnescape(p); err == nil {
+		p = decoded
+	}
+	return path.Clean("/" + p)
 }
 
 func fileName(p string) string {

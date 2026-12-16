@@ -68,6 +68,12 @@ func (f *fakeOCIS) put(p string, data []byte) string {
 	return f.write(p, data)
 }
 
+func (f *fakeOCIS) remove(p string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	delete(f.files, p)
+}
+
 func (f *fakeOCIS) content(p string) ([]byte, bool) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -435,6 +441,16 @@ func TestConflictsNeverOverwrite(t *testing.T) {
 		t.Error("conditional write created a missing file")
 	}
 
+	// Removed between the existence check and an empty write: reported, not a success.
+	etag := fake.put("/b.bin", []byte("x"))
+	fake.onRequest = func(r *http.Request) {
+		if r.Method == http.MethodPut {
+			fake.remove("/b.bin")
+		}
+	}
+	wantError(t, s, "ocis_upload_file", args{"path": "b.bin", "content": "", "if_match": etag}, "edit conflict")
+	fake.onRequest = nil
+
 	// Without a condition, uploading still overwrites as it always did.
 	mustCall(t, s, "ocis_upload_file", args{"path": "a.bin", "content": "mine"})
 	wantContent(t, fake, "/a.bin", []byte("mine"))
@@ -563,7 +579,25 @@ func TestReplaceFile(t *testing.T) {
 	mustCall(t, s, "ocis_replace_file", in)
 	wantContent(t, fake, "/big.bin", nil)
 
-	wantError(t, s, "ocis_replace_file", args{"source_path": "/big.bin", "dest_path": "big.bin", "if_match": "x"}, "same file")
+	// A source edited after it was copied is kept.
+	fake.put("/new.part", []byte("copied"))
+	in["if_match"] = fake.put("/big.bin", []byte("v5"))
+	fake.onRequest = func(r *http.Request) {
+		if r.Method == http.MethodPut {
+			fake.put("/new.part", []byte("newer"))
+		}
+	}
+	if out := mustCall(t, s, "ocis_replace_file", in); !strings.Contains(out["message"].(string), "not deleted") {
+		t.Errorf("message = %v", out["message"])
+	}
+	fake.onRequest = nil
+	wantContent(t, fake, "/big.bin", []byte("copied"))
+	wantContent(t, fake, "/new.part", []byte("newer"))
+
+	// The same file under another spelling must not be replaced and then deleted.
+	for _, alias := range []string{"/big.bin", "./big.bin", "big%2Ebin", "%62ig.bin"} {
+		wantError(t, s, "ocis_replace_file", args{"source_path": alias, "dest_path": "big.bin", "if_match": "x", "delete_source": true}, "same file")
+	}
 	wantError(t, s, "ocis_replace_file", args{"source_path": "a", "dest_path": "b", "if_match": " "}, "if_match is required")
 }
 

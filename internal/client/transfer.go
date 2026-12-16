@@ -210,7 +210,8 @@ func Put(ctx context.Context, c *Client, path string, content io.Reader, opts Pu
 	if err != nil {
 		return nil, err
 	}
-	// oCIS creates a missing file on an empty PUT without looking at If-Match.
+	// oCIS creates a missing file on an empty PUT without looking at If-Match. A
+	// removal after this check shows as 201 below, where nothing can be lost.
 	if opts.IfMatch != "" && req.ContentLength == 0 {
 		if _, err := Propfind(ctx, c, path, "0"); IsNotFound(err) {
 			return nil, conflictError(http.StatusPreconditionFailed, opts.IfMatch)
@@ -221,6 +222,11 @@ func Put(ctx context.Context, c *Client, path string, content io.Reader, opts Pu
 	resp, err := c.Do(req)
 	if err != nil {
 		return nil, err
+	}
+	if opts.IfMatch != "" && resp.StatusCode == http.StatusCreated {
+		_ = resp.Body.Close()
+		return nil, &APIError{StatusCode: http.StatusPreconditionFailed, Message: "edit conflict: the file was removed " +
+			"during the write, which left a new empty file in its place"}
 	}
 	return putResult(resp, opts)
 }

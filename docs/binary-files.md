@@ -94,6 +94,11 @@ path in the same space, then call `ocis_replace_file` with the target's `etag` a
 - oCIS derives the MIME type from the file name and ignores `content_type`.
 - Right after an upload oCIS may still be processing a file, for example scanning it
   for viruses. Reading it then fails with a message to retry.
+- `delete_source` keeps a source that changed after it was copied. oCIS has no
+  conditional delete, so a change in the instant before the deletion ends up in the
+  trashbin.
+- If a file is deleted at the very moment its content is replaced with nothing, the
+  call reports an `edit conflict`, but an empty file is left behind.
 - `if_match` takes one ETag exactly as returned, quotes included. `*` is not supported
   by oCIS and always conflicts.
 - In paths, write a literal `%` as `%25`.
