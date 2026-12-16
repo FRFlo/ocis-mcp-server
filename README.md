@@ -52,14 +52,14 @@ This MCP server is an external integration for [oCIS](https://github.com/ownclou
 
 ## Tool Inventory
 
-The server exposes 80 tools in 13 categories:
+The server exposes 83 tools in 13 categories:
 
 | Category | Tools | Examples |
 |---|---|---|
 | **Users** | 6 | `ocis_list_users`, `ocis_create_user`, `ocis_get_me` |
 | **Groups** | 7 | `ocis_list_groups`, `ocis_create_group`, `ocis_add_group_member` |
 | **Spaces** | 14 | `ocis_list_spaces`, `ocis_create_space`, `ocis_invite_to_space` |
-| **Files** | 14 | `ocis_list_files`, `ocis_upload_file`, `ocis_download_file`, `ocis_move_file` |
+| **Files** | 17 | `ocis_list_files`, `ocis_upload_file`, `ocis_download_file`, `ocis_replace_file` |
 | **Shares** | 11 | `ocis_create_share`, `ocis_create_link`, `ocis_list_shared_by_me` |
 | **Search** | 2 | `ocis_search`, `ocis_search_by_tag` |
 | **Notifications** | 2 | `ocis_list_notifications`, `ocis_delete_notification` |
@@ -69,6 +69,8 @@ The server exposes 80 tools in 13 categories:
 | **Education** | 5 | `ocis_list_education_schools`, `ocis_create_education_user` |
 | **OCM** | 4 | `ocis_ocm_create_share`, `ocis_ocm_list_received` |
 | **Workflows** | 5 | `ocis_upload_and_share`, `ocis_create_project_space` |
+
+See [Binary files, safe edits and large transfers](docs/binary-files.md) for exact-byte downloads, conflict-safe edits, chunked uploads and their limits.
 
 ### Authentication
 

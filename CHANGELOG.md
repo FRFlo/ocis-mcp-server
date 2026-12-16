@@ -5,6 +5,25 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+
+- **Binary downloads.** `ocis_download_file` with `base64=true` returns the exact
+  bytes of any file, with filename, MIME type, length, checksums and ETag, in
+  ranges of up to 3 MiB. Text downloads now also return the filename, ETag and
+  checksum.
+- **Conflict-safe writes.** `ocis_upload_file` accepts `if_match`, `create_only`
+  and `sha256`, and returns the new ETag. Without them it overwrites as before.
+- **Large files.** `ocis_start_upload` and `ocis_upload_chunk` upload a new file
+  in resumable chunks (TUS). `ocis_replace_file` then replaces an existing file's
+  content if its ETag still matches.
+
+### Fixed
+
+- File paths containing `?` or `#` no longer address a different file.
+- An upload that oCIS received incompletely is now reported as an error.
+
 ## [1.1.0] - 2026-07-14
 
 ### Added

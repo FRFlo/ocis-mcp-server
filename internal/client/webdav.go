@@ -190,40 +190,17 @@ func Mkcol(ctx context.Context, c *Client, path string) error {
 
 // Upload puts file content at the given path.
 func Upload(ctx context.Context, c *Client, path string, content io.Reader, contentType string) error {
-	req, err := c.NewRequest(ctx, http.MethodPut, path, content)
-	if err != nil {
-		return err
-	}
-	if contentType != "" {
-		req.Header.Set("Content-Type", contentType)
-	}
-	resp, err := c.Do(req)
-	if err != nil {
-		return err
-	}
-	defer func() { _ = resp.Body.Close() }()
-	if resp.StatusCode >= 400 {
-		return errorFromResponse(resp)
-	}
-	return nil
+	_, err := Put(ctx, c, path, content, PutOptions{ContentType: contentType})
+	return err
 }
 
 // Download retrieves file content from the given path.
 func Download(ctx context.Context, c *Client, path string) ([]byte, string, error) {
-	req, err := c.NewRequest(ctx, http.MethodGet, path, nil)
-	if err != nil {
+	fc, err := Get(ctx, c, path, 1<<20) // 1MB limit
+	if fc == nil {
 		return nil, "", err
 	}
-	resp, err := c.Do(req)
-	if err != nil {
-		return nil, "", err
-	}
-	defer func() { _ = resp.Body.Close() }()
-	if resp.StatusCode >= 400 {
-		return nil, "", errorFromResponse(resp)
-	}
-	data, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20)) // 1MB limit
-	return data, resp.Header.Get("Content-Type"), err
+	return fc.Data, fc.ContentType, err
 }
 
 // Move performs a WebDAV MOVE operation.

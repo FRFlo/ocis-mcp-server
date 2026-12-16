@@ -442,7 +442,7 @@ Here are some fun prompts to get you started:
 
 ## Next Steps
 
-- Check out the full [README](README.md) for all 80 tools and advanced configuration.
+- Check out the full [README](README.md) for all 83 tools and advanced configuration.
 - Look at the [MCP Prompts](README.md#mcp-prompts) for guided workflows like onboarding users
   and generating sharing reports.
 - Want to help improve this project? See the [Contributing](README.md#contributing) section.

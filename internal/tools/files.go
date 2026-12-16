@@ -1,6 +1,7 @@
 package tools
 
 import (
+	"bytes"
 	"context"
 	"encoding/base64"
 	"fmt"
@@ -45,11 +46,28 @@ type UploadFileInput struct {
 	Content     string `json:"content" jsonschema:"File content (text or base64-encoded),required"`
 	ContentType string `json:"content_type,omitempty" jsonschema:"MIME type (default: application/octet-stream)"`
 	Base64      bool   `json:"base64,omitempty" jsonschema:"Set true if content is base64-encoded"`
+	IfMatch     string `json:"if_match,omitempty" jsonschema:"Replace only if the file still has this ETag (exactly as returned, quotes included). Fails without writing if it changed or is gone"`
+	CreateOnly  bool   `json:"create_only,omitempty" jsonschema:"Fail instead of overwriting if the file already exists"`
+	SHA256      string `json:"sha256,omitempty" jsonschema:"Expected hex SHA-256 of the decoded content. Nothing is written if it differs"`
+}
+
+type UploadFileOutput struct {
+	Success    bool   `json:"success"`
+	Message    string `json:"message"`
+	ByteLength int64  `json:"byte_length"`
+	SHA256     string `json:"sha256"`
+	ETag       string `json:"etag,omitempty"`
+	FileID     string `json:"file_id,omitempty"`
 }
 
 type DownloadFileInput struct {
 	SpaceID string `json:"space_id" jsonschema:"Space/drive ID,required"`
 	Path    string `json:"path" jsonschema:"File path to download,required"`
+	// Base64 mode
+	Base64  bool   `json:"base64,omitempty" jsonschema:"Set true to get the exact bytes of any file as base64 in content. Required for binary files and for offset, length and if_match"`
+	Offset  int64  `json:"offset,omitempty" jsonschema:"First byte to return (default 0)"`
+	Length  int64  `json:"length,omitempty" jsonschema:"Maximum number of bytes to return (default 786432, max 3145728)"`
+	IfMatch string `json:"if_match,omitempty" jsonschema:"Fail if the file no longer has this ETag. Pass the first part's etag when reading a file in parts"`
 }
 
 type DownloadFileOutput struct {
@@ -57,6 +75,17 @@ type DownloadFileOutput struct {
 	ContentType string `json:"content_type"`
 	Size        int    `json:"size"`
 	Truncated   bool   `json:"truncated"`
+	Filename    string `json:"filename"`
+	ETag        string `json:"etag,omitempty" jsonschema:"Version of the file, to pass as if_match"`
+	Checksum    string `json:"checksum,omitempty" jsonschema:"Checksum of the whole file as reported by oCIS, e.g. SHA1:<hex>"`
+
+	// Base64 mode only.
+	Encoding   string `json:"encoding,omitempty" jsonschema:"base64 when content is base64"`
+	ByteLength *int64 `json:"byte_length,omitempty" jsonschema:"Number of decoded bytes in content"`
+	Offset     *int64 `json:"offset,omitempty" jsonschema:"Position of content in the file"`
+	TotalSize  *int64 `json:"total_size,omitempty" jsonschema:"Size of the whole file"`
+	NextOffset *int64 `json:"next_offset,omitempty" jsonschema:"Offset of the next part, absent when content reaches the end of the file"`
+	SHA256     string `json:"sha256,omitempty" jsonschema:"Hex SHA-256 of the decoded bytes in content"`
 }
 
 type MoveFileInput struct {
@@ -148,13 +177,18 @@ func registerFiles(s *mcp.Server, c *client.Client) {
 
 	mcp.AddTool(s, &mcp.Tool{
 		Name:        "ocis_upload_file",
-		Description: "Upload file content to a path in a space. Content can be text or base64-encoded binary.",
+		Description: "Upload file content to a path in a space. Content can be text or base64-encoded binary. " +
+			"Overwrites an existing file unless you set if_match (safe edit: pass the etag you read) or create_only. " +
+			"Use ocis_start_upload for content over 3 MiB.",
 		Annotations: mutatingAnnotations(),
 	}, handleUploadFile(c))
 
 	mcp.AddTool(s, &mcp.Tool{
 		Name:        "ocis_download_file",
-		Description: "Download file content from a space. Returns text content for text files, or metadata for binary files.",
+		Description: "Download file content from a space. Returns text content for text files, or metadata for binary files. " +
+			"Set base64=true to get the exact bytes of any file, in parts of up to 3 MiB: repeat with offset=next_offset and if_match=etag until next_offset is absent. " +
+			"In Executor, emit the result r as a file with: const f = r.data.structuredContent; " +
+			"emit({_tag: \"ToolFile\", name: f.filename, mimeType: f.content_type, encoding: \"base64\", data: f.content, byteLength: f.byte_length})",
 		Annotations: readOnlyAnnotations(),
 	}, handleDownloadFile(c))
 
@@ -211,12 +245,16 @@ func registerFiles(s *mcp.Server, c *client.Client) {
 		Description: "Get LibreGraph metadata for a resource by drive and item ID.",
 		Annotations: readOnlyAnnotations(),
 	}, handleGetResourceMetadata(c))
+
+	registerTransfers(s, c)
 }
 
 // --- Handlers ---
 
 func davPath(spaceID, path string) string {
 	path = strings.TrimLeft(path, "/")
+	// Unescaped, these would end the URL path and address a different file.
+	path = strings.NewReplacer("?", "%3F", "#", "%23").Replace(path)
 	if path == "" {
 		return fmt.Sprintf("/dav/spaces/%s/", url.PathEscape(spaceID))
 	}
@@ -284,32 +322,48 @@ func handleCreateFolder(c *client.Client) mcp.ToolHandlerFor[CreateFolderInput, 
 	}
 }
 
-func handleUploadFile(c *client.Client) mcp.ToolHandlerFor[UploadFileInput, DeleteOutput] {
-	return func(ctx context.Context, req *mcp.CallToolRequest, input UploadFileInput) (*mcp.CallToolResult, DeleteOutput, error) {
+func handleUploadFile(c *client.Client) mcp.ToolHandlerFor[UploadFileInput, UploadFileOutput] {
+	return func(ctx context.Context, req *mcp.CallToolRequest, input UploadFileInput) (*mcp.CallToolResult, UploadFileOutput, error) {
 		if err := client.ValidateID("space_id", input.SpaceID); err != nil {
-			return nil, DeleteOutput{}, err
+			return nil, UploadFileOutput{}, err
 		}
 		if err := client.ValidatePath(input.Path); err != nil {
-			return nil, DeleteOutput{}, err
+			return nil, UploadFileOutput{}, err
 		}
-		var reader *strings.Reader
+		if input.CreateOnly && input.IfMatch != "" {
+			return nil, UploadFileOutput{}, fmt.Errorf("create_only and if_match are mutually exclusive")
+		}
+		data := []byte(input.Content)
 		if input.Base64 {
-			data, err := base64.StdEncoding.DecodeString(input.Content)
-			if err != nil {
-				return nil, DeleteOutput{}, fmt.Errorf("invalid base64 content: %w", err)
+			var err error
+			if data, err = base64.StdEncoding.DecodeString(input.Content); err != nil {
+				return nil, UploadFileOutput{}, fmt.Errorf("invalid base64 content: %w", err)
 			}
-			reader = strings.NewReader(string(data))
-		} else {
-			reader = strings.NewReader(input.Content)
+		}
+		sum, err := checkSHA256(data, input.SHA256)
+		if err != nil {
+			return nil, UploadFileOutput{}, err
 		}
 		ct := input.ContentType
 		if ct == "" {
 			ct = "application/octet-stream"
 		}
-		if err := client.Upload(ctx, c, davPath(input.SpaceID, input.Path), reader, ct); err != nil {
-			return nil, DeleteOutput{}, err
+
+		var written *client.WriteResult
+		if input.CreateOnly {
+			written, err = createFile(ctx, c, input.SpaceID, input.Path, data)
+		} else {
+			written, err = client.Put(ctx, c, davPath(input.SpaceID, input.Path), bytes.NewReader(data), client.PutOptions{
+				ContentType: ct, IfMatch: input.IfMatch, Checksum: client.SHA1Checksum(data),
+			})
 		}
-		return nil, DeleteOutput{Success: true, Message: "file uploaded"}, nil
+		if err != nil {
+			return nil, UploadFileOutput{}, err
+		}
+		return nil, UploadFileOutput{
+			Success: true, Message: "file uploaded",
+			ByteLength: int64(len(data)), SHA256: sum, ETag: written.ETag, FileID: written.FileID,
+		}, nil
 	}
 }
 
@@ -321,15 +375,26 @@ func handleDownloadFile(c *client.Client) mcp.ToolHandlerFor[DownloadFileInput, 
 		if err := client.ValidatePath(input.Path); err != nil {
 			return nil, DownloadFileOutput{}, err
 		}
-		data, ct, err := client.Download(ctx, c, davPath(input.SpaceID, input.Path))
+		if input.Base64 {
+			out, err := downloadBase64(ctx, c, input)
+			return nil, out, err
+		}
+		if input.Offset != 0 || input.Length != 0 || input.IfMatch != "" {
+			return nil, DownloadFileOutput{}, fmt.Errorf("offset, length and if_match require base64=true")
+		}
+		fc, err := client.Get(ctx, c, davPath(input.SpaceID, input.Path), 1<<20) // 1MB limit
 		if err != nil {
 			return nil, DownloadFileOutput{}, err
 		}
+		data, ct := fc.Data, fc.ContentType
 
 		const maxText = 100 * 1024 // 100KB
 		out := DownloadFileOutput{
 			ContentType: ct,
 			Size:        len(data),
+			Filename:    fileName(input.Path),
+			ETag:        fc.ETag,
+			Checksum:    fc.Checksum,
 		}
 
 		if utf8.Valid(data) && isTextContentType(ct) {
